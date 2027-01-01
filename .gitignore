@@ -25,3 +25,9 @@ cmake_install.cmake
 venv/
 __pycache__/
 *.pyc
+
+# Private user data - never commit
+docs_store/
+memory.json
+
+.venv/

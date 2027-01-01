@@ -1,8 +1,8 @@
 import json
-import asyncio
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
+from starlette.concurrency import iterate_in_threadpool
 from api.models import ChatRequest, ModelInfo
 from api import bridge
 from api import rag
@@ -93,30 +93,23 @@ async def chat(req: ChatRequest):
         augmented = [{"role": "system", "content": system_content}] + augmented
 
     async def event_stream():
+        tokens = []
+        generation = bridge.generate_stream(
+            model_id=req.model,
+            messages=augmented,
+            max_tokens=req.max_tokens,
+            temperature=req.temperature,
+            top_p=req.top_p
+        )
         try:
-            loop = asyncio.get_event_loop()
-
-            def run_generation():
-                tokens = []
-                for token in bridge.generate_stream(
-                    model_id=req.model,
-                    messages=augmented,
-                    max_tokens=req.max_tokens,
-                    temperature=req.temperature,
-                    top_p=req.top_p
-                ):
-                    tokens.append(token)
-                return tokens
-
-            tokens = await loop.run_in_executor(None, run_generation)
-
             if rag_chunks:
                 yield {
                     "event": "context",
                     "data": json.dumps({"chunks_used": len(rag_chunks)})
                 }
 
-            for token in tokens:
+            async for token in iterate_in_threadpool(generation):
+                tokens.append(token)
                 yield {
                     "event": "token",
                     "data": json.dumps({"token": token})
@@ -132,11 +125,13 @@ async def chat(req: ChatRequest):
             all_messages = messages + [{"role": "assistant", "content": full_response}]
             memory.save_conversation(all_messages)
 
-        except FileNotFoundError as e:
+        except Exception as e:
             yield {
                 "event": "error",
                 "data": json.dumps({"error": str(e)})
             }
+        finally:
+            generation.close()  # stops the engine if the client went away
 
     return EventSourceResponse(event_stream())
 

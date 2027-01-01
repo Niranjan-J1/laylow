@@ -4,6 +4,7 @@
 #include <iostream>
 #include <cstdio>
 #include <climits>
+#include <algorithm>
 
 namespace laylow {
 
@@ -13,12 +14,12 @@ void Tokenizer::load_from_gguf(
     id_to_token.clear();
     token_to_id.clear();
     merges_.clear();
+    merge_rank_.clear();
 
     // Load vocabulary
     auto it = metadata.find("tokenizer.ggml.tokens");
     if (it == metadata.end()) {
-        std::cerr << "Warning: no tokenizer.ggml.tokens found" << std::endl;
-        return;
+        throw UnsupportedModel("Tokenizer: no tokenizer.ggml.tokens in file");
     }
 
     const std::string& joined = std::get<std::string>(it->second);
@@ -66,11 +67,14 @@ void Tokenizer::load_from_gguf(
         if (!merge.empty()) merges_.push_back(merge);
     }
 
+    if (merges_.empty())
+        throw UnsupportedModel("Tokenizer: file has no BPE merge table");
+
     // Build merge rank map: "a b" -> rank (lower = higher priority)
     for (int i = 0; i < (int)merges_.size(); i++)
         merge_rank_[merges_[i]] = i;
 
-    std::cout << "Tokenizer ready: " << vocab_size() << " tokens"
+    std::cerr << "Tokenizer ready: " << vocab_size() << " tokens"
               << "  bos=" << bos_id
               << "  eos=" << eos_id
               << "  merges=" << merges_.size() << std::endl;
@@ -80,6 +84,24 @@ std::vector<int> Tokenizer::encode(const std::string& text) const {
     std::vector<int> ids;
     ids.push_back(bos_id);
 
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t bos = text.find("<s>", pos);
+        size_t eos = text.find("</s>", pos);
+        size_t next = std::min(bos, eos);
+        if (next == std::string::npos) {
+            encode_fragment(text.substr(pos), ids);
+            break;
+        }
+        if (next > pos) encode_fragment(text.substr(pos, next - pos), ids);
+        ids.push_back(next == bos ? bos_id : eos_id);
+        pos = next + (next == bos ? 3 : 4);
+    }
+    return ids;
+}
+
+void Tokenizer::encode_fragment(const std::string& text,
+                                std::vector<int>& ids) const {
     // Replace spaces with ▁ and prepend ▁ to start
     std::string normalized = "\xe2\x96\x81";
     for (char c : text) {
@@ -141,8 +163,6 @@ std::vector<int> Tokenizer::encode(const std::string& text) const {
             }
         }
     }
-
-    return ids;
 }
 
 std::string Tokenizer::decode(const std::vector<int>& ids) const {

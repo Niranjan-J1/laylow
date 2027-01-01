@@ -116,7 +116,7 @@ GGUFFile gguf_load(const std::string& path) {
     uint64_t n_tensors  = read_val<uint64_t>(f);
     uint64_t n_metadata = read_val<uint64_t>(f);
 
-    std::cout << "GGUF v" << version << ": "
+    std::cerr << "GGUF v" << version << ": "
               << n_tensors << " tensors, "
               << n_metadata << " metadata entries" << std::endl;
 
@@ -157,30 +157,15 @@ GGUFFile gguf_load(const std::string& path) {
         auto ggml_type  = static_cast<GGMLType>(d.ggml_type_raw);
         switch (ggml_type) {
             case GGMLType::F32:  d.dtype = DType::F32;  break;
-            case GGMLType::F16:  d.dtype = DType::F16;  break;
             case GGMLType::Q4_0: d.dtype = DType::Q4_0; break;
             case GGMLType::Q8_0: d.dtype = DType::Q8_0; break;
             case GGMLType::Q6_K: d.dtype = DType::Q6_K; break;
-            // Other K-quants: map to Q4_0 as a placeholder so at least
-            // the correct byte size is still computed from ggml_type_raw.
-            case GGMLType::Q4_1:
-            case GGMLType::Q5_0:
-            case GGMLType::Q5_1:
-            case GGMLType::Q2_K:
-            case GGMLType::Q3_K:
-            case GGMLType::Q4_K:
-            case GGMLType::Q5_K:
-            case GGMLType::Q8_K:
-            case GGMLType::Q8_1:
-                d.dtype = DType::Q4_0;
-                std::cerr << "GGUF: unsupported quant type " << d.ggml_type_raw
-                          << " for " << d.name << ", treating as opaque" << std::endl;
-                break;
             default:
-                std::cerr << "GGUF: unknown dtype " << d.ggml_type_raw
-                          << " for " << d.name << std::endl;
-                d.dtype = DType::F32;
-                break;
+                // Never guess: reading another format's blocks as Q4_0 runs
+                // off the end of the tensor buffer.
+                throw UnsupportedModel("GGUF: unsupported tensor type " +
+                    std::to_string(d.ggml_type_raw) + " for " + d.name +
+                    " (supported: F32, Q4_0, Q8_0, Q6_K)");
         }
         d.offset = read_val<uint64_t>(f);
 
@@ -222,8 +207,8 @@ GGUFFile gguf_load(const std::string& path) {
         result.tensors[d.name] = std::move(t);
     }
 
-    std::cout << "Loaded " << result.tensors.size() << " tensors" << std::endl;
-    std::cout << "Arch: "     << result.config.arch
+    std::cerr << "Loaded " << result.tensors.size() << " tensors" << std::endl;
+    std::cerr << "Arch: "     << result.config.arch
               << "  layers: " << result.config.n_layers
               << "  embd: "   << result.config.n_embd
               << "  heads: "  << result.config.n_heads
