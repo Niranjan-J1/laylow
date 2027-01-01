@@ -616,6 +616,17 @@ const [memoryFacts, setMemoryFacts] = useState([])
                     : c
                 ))
               }
+              if (data.error) {
+                setChats(prev => prev.map(c =>
+                  c.id === activeChat
+                    ? { ...c, messages: c.messages.map((m, i) =>
+                        i === c.messages.length - 1
+                          ? { ...m, content: `${fullText}\n\nError: ${data.error}`.trim(), streaming: false }
+                          : m
+                      )}
+                    : c
+                ))
+              }
               if (data.status === "complete") {
                 setChats(prev => prev.map(c =>
                   c.id === activeChat
@@ -642,6 +653,7 @@ const [memoryFacts, setMemoryFacts] = useState([])
           : c
       ))
     }
+    refreshMemory()
     setLoading(false)
   }
 

@@ -7,6 +7,9 @@
 
 namespace laylow {
 
+// Threads used by each matrix-vector product
+constexpr int kNumThreads = 8;
+
 struct TransformerWeights {
     // Token embedding table: [vocab_size x n_embd]
     float* token_embd   = nullptr;
@@ -56,7 +59,7 @@ struct Transformer {
 
     void apply_rep_penalty(std::vector<float>& logits,
                            const std::vector<int>& prev_tokens,
-                           float penalty = 1.3f);
+                           float penalty = 1.1f, int last_n = 64);
 
     // Sample the next token from logits (greedy - pick highest)
     int sample_greedy(const std::vector<float>& logits);

@@ -1,159 +1,132 @@
 # laylow
 
-> Private, local AI that runs entirely on your CPU.  
-> No GPU. No cloud. No data leaves your device — ever.
-
----
+> Private, local AI that runs on your CPU.
+> Your chats and documents stay on your device.
 
 ## Demo
+
 https://youtu.be/awQwayaHODA
-
-
----
-
-## Performance
-
-Built with a custom C++ inference engine. All numbers measured on a consumer laptop CPU with no GPU.
-
-| Metric | Value |
-|---|---|
-| Peak throughput | **99.6 tokens/sec** |
-| Average throughput | **9.1 tokens/sec** |
-| KV cache speedup | **895× over naive recomputation** |
-| Long-prompt throughput | **2.1 tokens/sec** (40+ token context) |
-| Model | TinyLlama 1.1B Q4_0 |
-| Hardware | CPU only — 8 threads, no GPU |
-
-### Throughput by prompt length
-
-| Prompt length | Tokens/sec |
-|---|---|
-| Short (~10 tokens) | ~11.8 |
-| Medium (~50 tokens) | 9.1 |
-| Long (~500 tokens) | 2.1 |
-
-### KV cache impact
-
-| Method | Tokens/sec |
-|---|---|
-| Naive full-sequence recomputation | ~0.11 |
-| Persistent KV cache | **99.6** |
-
-> **895× speedup** by caching key/value projections across the generated sequence, eliminating redundant attention recomputation on every forward pass.
-
----
 
 ## What it is
 
-Most "local AI" tools still phone home. laylow doesn't.
+laylow is a chat app built on an LLM inference engine written from scratch in
+C++17. The engine reads quantized GGUF files directly, without llama.cpp, ONNX
+or PyTorch. A React UI talks to a local FastAPI server, which runs the engine.
 
-The entire inference stack runs on your CPU — a custom C++ transformer engine that reads quantized model files directly, with no Python ML libraries in the hot path. The React UI talks to a local FastAPI server, which talks to the engine. Nothing else.
+The C++ engine runs TinyLlama. Other models, and formats the engine does not
+support, go through llama-cpp-python.
 
-Built for people who need genuinely private AI: healthcare workers, lawyers, developers, or anyone who'd rather not send their questions to a server somewhere.
+## Performance
 
----
+TinyLlama 1.1B Q4_0 on a Core Ultra 7 155H, 8 threads, short prompts:
 
-## Quick start
-```bash
-git clone https://github.com/Niranjan-J1/laylow.git
-cd laylow
-pip install -r requirements.txt
-python laylow.py
-```
+| Engine | Decode |
+|---|---|
+| laylow | 1.4-3.9 tok/s |
+| llama.cpp | 47 tok/s |
 
-laylow downloads a model on first run and opens a chat interface at `http://localhost:3000`.
+These are preliminary: the runs were on a laptop without controlled power or
+thermal conditions, which is why laylow's range is so wide.
 
----
+**Correction:** earlier versions of this README claimed up to 99.6 tok/s, a
+9.1 tok/s average and an 895x KV cache speedup. The benchmark did not reset the
+KV cache between prompts, so some prompts did almost no work. Those figures are
+not valid.
+
+The main known costs are expanding quantized weights to float32, starting new
+threads for every matrix product, and not using hand-written SIMD kernels.
+Fixing these is the next step.
 
 ## Features
 
-- **Private by default** — zero network requests after model download
-- **Document Q&A (RAG)** — upload PDFs and ask questions about them
-- **Memory system** — remembers facts across conversations
-- **Conversation history** — sidebar with past chats
-- **Model settings** — adjustable temperature and token limits
-- **Multi-model support** — any GGUF model from HuggingFace
-
----
+- **Local by default:** chats and documents are processed on your machine. The
+  internet is used only to download the chat model and, on first use, the
+  document search model.
+- **Document Q&A (RAG):** upload PDF, TXT or Markdown files and ask about them
+- **Memory:** remembers facts across conversations
+- **Streaming replies** and several chats in a sidebar
+- **Model settings:** temperature and token limit
 
 ## Architecture
+
 ```
 Browser  (React + Vite)
-    │
-    ▼
-FastAPI REST server          /chat (SSE)  /models  /documents  /memory
-    │
-    ▼
-Custom C++ inference engine  ◄─── laylow's core
-    │
-    ▼
-Quantized GGUF model         (CPU only, no GPU required)
+    |
+FastAPI server           /chat (SSE)  /models  /documents  /memory
+    |
+C++ inference engine     or llama-cpp-python for other models
+    |
+Quantized GGUF model
 ```
 
----
-
-## The C++ engine
-
-The `engine/` directory is a complete LLM inference engine written from scratch in C++17. No llama.cpp. No ONNX. No PyTorch.
+### The C++ engine
 
 | Component | Details |
 |---|---|
-| **GGUF parser** | Reads quantized model binaries; supports Q4_0 and Q6_K formats |
-| **AVX2 SIMD matmul** | 256-bit registers, 8 floats/instruction — the core throughput driver |
-| **Persistent KV cache** | Eliminates full-sequence recomputation; 895× measured speedup |
-| **Multithreaded matmul** | Row-parallel computation across all CPU cores |
-| **Transformer forward pass** | GQA attention, RoPE positional embeddings, RMSNorm, SwiGLU FFN |
-| **BPE tokenizer** | 61,249 merge rules loaded directly from model metadata |
-| **Top-p sampling** | With repetition penalty for coherent generation |
+| GGUF parser | F32, Q4_0, Q8_0 and Q6_K weights |
+| Transformer | Grouped-query attention, RoPE, RMSNorm, SwiGLU |
+| KV cache | Evaluates only new tokens on each step |
+| Matrix products | Split by row across 8 threads |
+| BPE tokenizer | Merge rules loaded from model metadata |
+| Sampling | Greedy, temperature and top-p, with repetition penalty |
 
----
+## Build and run
 
-## Models tested
+Windows, with CMake, Ninja, a MinGW-w64 g++, Python and Node.js. 16 GB of RAM
+is recommended.
 
-| Model | Parameters | Size | Speed |
-|---|---|---|---|
-| TinyLlama 1.1B Q4_0 | 1.1B | 637 MB | 9.1 tok/s |
-| Phi-3 Mini Q4 | 3.8B | 2.2 GB | ~2 tok/s |
+```
+git clone https://github.com/Niranjan-J1/laylow.git
+cd laylow
+pip install fastapi uvicorn sse-starlette python-multipart llama-cpp-python sentence-transformers pymupdf numpy
+cmake --fresh -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+python laylow.py
+```
 
-Any GGUF model from HuggingFace works. Place it in the `models/` folder.
+`laylow.py` downloads TinyLlama if `models/` is empty, then opens the UI at
+http://localhost:3000. Put other GGUF models in `models/`.
 
----
+The engine also works on its own. Results go to stdout and logs to stderr:
+
+```
+build\laylow.exe models\tinyllama.gguf "What is the capital of France?" 50
+build\laylow.exe models\tinyllama.gguf --benchmark
+```
+
+## Tests
+
+```
+python -m unittest discover -s tests -t .
+```
+
+The tests compare next-token logits with llama.cpp and token ids with
+TinyLlama's official tokenizer. Tests that need the engine or a model are
+skipped if it is missing.
 
 ## API
 
-Server runs at `http://localhost:8080`.
+The server runs at http://localhost:8080.
+
 ```
-POST   /chat           — SSE streaming chat
-GET    /models         — list available models
-POST   /documents      — upload PDF or TXT for RAG
-GET    /memory         — view remembered facts
-DELETE /memory         — clear memory
-GET    /conversations  — conversation history
-GET    /health         — server status
+POST   /chat           streaming chat (SSE)
+GET    /models         available models
+POST   /documents      upload a PDF, TXT or Markdown file
+GET    /documents      uploaded documents
+GET    /memory         remembered facts
+DELETE /memory         clear remembered facts
+GET    /conversations  conversation history
+GET    /health         server status
 ```
 
----
+## Limitations
 
-## Tech stack
-
-| Layer | Stack |
-|---|---|
-| Inference engine | C++17, AVX2 SIMD intrinsics |
-| API server | Python, FastAPI, uvicorn (SSE streaming) |
-| Chat UI | React, Vite |
-| Document retrieval | sentence-transformers, vector similarity search |
-| Fallback inference | llama-cpp-python (unsupported model formats) |
-
----
-
-## Requirements
-
-- Python 3.10+
-- Node.js 18+
-- 8 GB RAM (16 GB recommended for Phi-3)
-- Windows, macOS, or Linux
-
----
+- The engine supports the `llama` architecture with an embedded BPE merge table
+  and a RoPE base of 10000. It refuses anything else.
+- The model is reloaded for every chat message.
+- Weights are held in memory as float32 (about 4.4 GB for TinyLlama).
+- Every model gets TinyLlama's chat prompt format, which may reduce the quality
+  of others.
 
 ## License
 

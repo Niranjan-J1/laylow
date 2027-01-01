@@ -32,7 +32,7 @@ static void softmax(float* x, int size) {
 // W (d,n) @ x (n,) -> xout (d,)
 static void matmul(float* xout, const float* x, const float* w, int n, int d) {
     // Split rows across threads
-    const int n_threads = 8; // tune to your CPU core count
+    const int n_threads = kNumThreads;
     std::vector<std::thread> threads;
     int chunk = (d + n_threads - 1) / n_threads;
 
@@ -57,6 +57,14 @@ static void matmul(float* xout, const float* x, const float* w, int n, int d) {
 void Transformer::load(const GGUFFile& gguf) {
     const auto& c = gguf.config;
 
+    if (c.arch != "llama")
+        throw UnsupportedModel("Transformer: unsupported architecture: " + c.arch);
+    auto rope = gguf.metadata.find("llama.rope.freq_base");
+    if (rope != gguf.metadata.end() &&
+        std::holds_alternative<float>(rope->second) &&
+        std::get<float>(rope->second) != 10000.0f)
+        throw UnsupportedModel("Transformer: only RoPE base 10000 is supported");
+
     cfg.n_embd     = c.n_embd     ? c.n_embd     : 2048;
     cfg.n_heads    = c.n_heads    ? c.n_heads    : 32;
     cfg.n_heads_kv = c.n_heads_kv ? c.n_heads_kv : 4;
@@ -75,8 +83,8 @@ void Transformer::load(const GGUFFile& gguf) {
     else
         cfg.n_ffn = (cfg.n_embd * 8 / 3 + 127) / 128 * 128;
 
-    std::cout << "Transformer config:" << std::endl;
-    std::cout << "  vocab="    << cfg.n_vocab
+    std::cerr << "Transformer config:" << std::endl;
+    std::cerr << "  vocab="    << cfg.n_vocab
               << " embd="     << cfg.n_embd
               << " heads="    << cfg.n_heads
               << " kv_heads=" << cfg.n_heads_kv
@@ -87,8 +95,8 @@ void Transformer::load(const GGUFFile& gguf) {
     auto get_f32 = [&](const std::string& name) -> float* {
         auto it = gguf.tensors.find(name);
         if (it == gguf.tensors.end()) {
-            std::cerr << "Warning: tensor not found: " << name << std::endl;
-            return nullptr;
+            if (name == "output.weight") return nullptr; // tied to token_embd
+            throw std::runtime_error("Transformer: tensor not found: " + name);
         }
         const Tensor& t = it->second;
         if (t.dtype == DType::F32)
@@ -99,8 +107,7 @@ void Transformer::load(const GGUFFile& gguf) {
             case DType::Q8_0: f32 = dequantize_q8(t);  break;
             case DType::Q6_K: f32 = dequantize_q6k(t); break;
             default:
-                std::cerr << "Warning: unsupported dtype for: " << name << std::endl;
-                return nullptr;
+                throw UnsupportedModel("Transformer: unsupported dtype for: " + name);
         }
         dequantized_.push_back(std::move(f32));
         return static_cast<float*>(dequantized_.back().data);
@@ -126,7 +133,7 @@ void Transformer::load(const GGUFFile& gguf) {
         l.ffn_down  = get_f32(b + "ffn_down.weight");
     }
 
-    std::cout << "Weights loaded for " << cfg.n_layers << " layers" << std::endl;
+    std::cerr << "Weights loaded for " << cfg.n_layers << " layers" << std::endl;
 }
 
 void Transformer::init_cache() {
@@ -157,6 +164,13 @@ std::vector<float> Transformer::forward(const std::vector<int>& tokens) {
     // If cache has content, only process new tokens
     int start_pos = cache_pos_;
     int seq_len   = (int)tokens.size();
+
+    // With nothing new to evaluate the logits would be meaningless. This is
+    // what happens if reset_cache() is forgotten between sequences.
+    if (start_pos >= seq_len)
+        throw std::runtime_error("forward: no new tokens (missing reset_cache()?)");
+    if (seq_len > cfg.n_ctx)
+        throw std::runtime_error("forward: sequence exceeds context length");
 
     std::vector<float> x(dim);
     std::vector<float> xb(dim);
@@ -323,9 +337,16 @@ int Transformer::sample_topp(const std::vector<float>& logits,
 
 void Transformer::apply_rep_penalty(std::vector<float>& logits,
                                      const std::vector<int>& prev_tokens,
-                                     float penalty)
+                                     float penalty, int last_n)
 {
-    for (int id : prev_tokens) {
+    // Penalize each distinct recent token once, however often it occurred
+    size_t start = prev_tokens.size() > (size_t)last_n
+                 ? prev_tokens.size() - last_n : 0;
+    std::vector<int> recent(prev_tokens.begin() + start, prev_tokens.end());
+    std::sort(recent.begin(), recent.end());
+    recent.erase(std::unique(recent.begin(), recent.end()), recent.end());
+
+    for (int id : recent) {
         if (id >= 0 && id < (int)logits.size()) {
             if (logits[id] > 0) logits[id] /= penalty;
             else logits[id] *= penalty;

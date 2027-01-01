@@ -5,6 +5,7 @@
 #include <variant>
 #include <vector>
 #include <cstdint>
+#include <stdexcept>
 
 namespace laylow {
 
@@ -17,6 +18,12 @@ using GGUFValue = std::variant<
     bool,
     std::string
 >;
+
+// The file is readable but uses something this engine does not implement.
+// Reported separately so callers can fall back to another backend.
+struct UnsupportedModel : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 struct ModelConfig {
     std::string arch;
